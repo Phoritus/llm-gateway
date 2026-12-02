@@ -14,8 +14,12 @@ x-gateway: &gateway
   restart: unless-stopped
 
 services:
-  gateway-a: *gateway
-  gateway-b: *gateway
+  gateway-a:
+    <<: *gateway
+    hostname: gateway-a
+  gateway-b:
+    <<: *gateway
+    hostname: gateway-b
   redis:
     image: redis:8.10-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
