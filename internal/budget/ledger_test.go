@@ -128,9 +128,12 @@ func TestConcurrentAddsMailOncePerThreshold(t *testing.T) {
 		t.Errorf("subjects = %q, want one at 80%% and one at 100%%", subjects)
 	}
 
-	ttl, err := l.rdb.TTL(ctx, l.spendKey(ws, "2026-11")).Result()
-	if err != nil || ttl < 13*24*time.Hour {
-		t.Errorf("spend expires in %s (%v), want past the month's end plus a week", ttl, err)
+	// The ledger's clock is fixed and Redis's is not, so the absolute expiry is
+	// checked rather than a TTL, which shrinks as the real date moves on.
+	expiry, err := l.rdb.ExpireTime(ctx, l.spendKey(ws, l.Period())).Result()
+	want := l.Period().ResetsAt().Add(keep)
+	if err != nil || int64(expiry/time.Second) != want.Unix() {
+		t.Errorf("spend expires at unix %d (%v), want %s: the month's end plus a week", int64(expiry/time.Second), err, want)
 	}
 }
 
