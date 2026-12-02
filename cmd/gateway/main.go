@@ -165,14 +165,19 @@ func run(logger *slog.Logger) error {
 	// A deployment without an endpoint runs fine, just unobserved. That is a
 	// state worth saying out loud in production and a non-event locally.
 	if cfg.OTLPEndpoint == "" && cfg.IsProduction() {
-		logger.Warn("OTEL_EXPORTER_OTLP_ENDPOINT is empty: metrics and traces are not being exported")
+		logger.Warn("OTEL_EXPORTER_OTLP_ENDPOINT is empty: metrics, traces and logs are not being exported")
 	}
-	shutdownTelemetry, err := telemetry.Setup(ctx, telemetry.Settings{
+	shutdownTelemetry, otlpLogs, err := telemetry.Setup(ctx, telemetry.Settings{
 		Endpoint:    cfg.OTLPEndpoint,
 		Environment: string(cfg.Env),
 	})
 	if err != nil {
 		return err
+	}
+	stdoutOnly := logger
+	if otlpLogs != nil {
+		logger = slog.New(slog.NewMultiHandler(logger.Handler(), otlpLogs))
+		slog.SetDefault(logger)
 	}
 	// Deferred first so it runs last: after the server has drained, the last
 	// requests' spans and metrics are in what gets flushed, and an early
@@ -247,7 +252,7 @@ func run(logger *slog.Logger) error {
 		// operator's mail provider and domain to anyone who can read the logs.
 		logger.Info("mail delivery over smtp")
 	} else {
-		mailer = auth.LogMailer{Logger: logger, From: cfg.MailFrom}
+		mailer = auth.LogMailer{Logger: stdoutOnly, From: cfg.MailFrom}
 		logger.Warn("no SMTP_URL: verification and reset links will be written to the log, " +
 			"which is development only -- production refuses to start without one")
 	}

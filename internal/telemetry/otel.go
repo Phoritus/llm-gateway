@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 
+	"go.opentelemetry.io/contrib/bridges/otelslog"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/propagation"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -30,18 +34,22 @@ type Settings struct {
 }
 
 // Setup installs the global meter and tracer providers and the W3C
-// propagator, and returns the function that flushes and stops them.
+// propagator, and returns the function that flushes and stops them, and a
+// slog handler that exports each record over OTLP as a log.
 //
-// With no endpoint nothing is installed: the global providers stay the
-// library's no-ops, so instrumentation written against otel.Meter costs
-// nothing and needs no setup in tests.
+// Records carry the trace and span ids of the context they were logged with.
+// Export is batched and drops rather than blocks when the queue is full.
+//
+// With no endpoint nothing is installed and the handler is nil: the global
+// providers stay the library's no-ops, so instrumentation written against
+// otel.Meter costs nothing and needs no setup in tests.
 //
 // Exporter protocol, sampler and headers come from the standard OTEL_*
 // variables, which is what lets a deployment move from the local stack to
 // Grafana Cloud without a code change.
-func Setup(ctx context.Context, s Settings) (shutdown func(context.Context) error, err error) {
+func Setup(ctx context.Context, s Settings) (shutdown func(context.Context) error, logs slog.Handler, err error) {
 	if s.Endpoint == "" {
-		return func(context.Context) error { return nil }, nil
+		return func(context.Context) error { return nil }, nil, nil
 	}
 
 	serviceName := os.Getenv("OTEL_SERVICE_NAME")
@@ -53,16 +61,20 @@ func Setup(ctx context.Context, s Settings) (shutdown func(context.Context) erro
 		attribute.String("deployment.environment", s.Environment),
 	))
 	if err != nil {
-		return nil, fmt.Errorf("telemetry: build resource: %w", err)
+		return nil, nil, fmt.Errorf("telemetry: build resource: %w", err)
 	}
 
 	metricExp, err := otlpmetrichttp.New(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("telemetry: metric exporter: %w", err)
+		return nil, nil, fmt.Errorf("telemetry: metric exporter: %w", err)
 	}
 	traceExp, err := otlptracehttp.New(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("telemetry: trace exporter: %w", err)
+		return nil, nil, fmt.Errorf("telemetry: trace exporter: %w", err)
+	}
+	logExp, err := otlploghttp.New(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("telemetry: log exporter: %w", err)
 	}
 
 	mp := sdkmetric.NewMeterProvider(
@@ -73,6 +85,10 @@ func Setup(ctx context.Context, s Settings) (shutdown func(context.Context) erro
 		sdktrace.WithResource(res),
 		sdktrace.WithBatcher(traceExp),
 	)
+	lp := sdklog.NewLoggerProvider(
+		sdklog.WithResource(res),
+		sdklog.WithProcessor(sdklog.NewBatchProcessor(logExp)),
+	)
 
 	otel.SetMeterProvider(mp)
 	otel.SetTracerProvider(tp)
@@ -80,7 +96,8 @@ func Setup(ctx context.Context, s Settings) (shutdown func(context.Context) erro
 		propagation.TraceContext{}, propagation.Baggage{},
 	))
 
-	return func(ctx context.Context) error {
-		return errors.Join(mp.Shutdown(ctx), tp.Shutdown(ctx))
-	}, nil
+	shutdown = func(ctx context.Context) error {
+		return errors.Join(mp.Shutdown(ctx), tp.Shutdown(ctx), lp.Shutdown(ctx))
+	}
+	return shutdown, otelslog.NewHandler(serviceName, otelslog.WithLoggerProvider(lp)), nil
 }
