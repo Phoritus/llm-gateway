@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"time"
 
 	"go.opentelemetry.io/contrib/bridges/otelslog"
+	"go.opentelemetry.io/contrib/detectors/azure/azurevm"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
@@ -31,6 +33,9 @@ type Settings struct {
 	Endpoint string
 	// Environment is APP_ENV, recorded as deployment.environment.
 	Environment string
+	// AzureVM asks Azure's instance metadata service for the VM's id, which
+	// Grafana's Application Observability counts billed hosts by.
+	AzureVM bool
 }
 
 // Setup installs the global meter and tracer providers and the W3C
@@ -56,10 +61,7 @@ func Setup(ctx context.Context, s Settings) (shutdown func(context.Context) erro
 	if serviceName == "" {
 		serviceName = "llm-gateway"
 	}
-	res, err := resource.Merge(resource.Default(), resource.NewSchemaless(
-		semconv.ServiceName(serviceName),
-		attribute.String("deployment.environment", s.Environment),
-	))
+	res, err := resource.Merge(resource.Default(), resource.NewSchemaless(identity(ctx, serviceName, s)...))
 	if err != nil {
 		return nil, nil, fmt.Errorf("telemetry: build resource: %w", err)
 	}
@@ -100,4 +102,34 @@ func Setup(ctx context.Context, s Settings) (shutdown func(context.Context) erro
 		return errors.Join(mp.Shutdown(ctx), tp.Shutdown(ctx), lp.Shutdown(ctx))
 	}
 	return shutdown, otelslog.NewHandler(serviceName, otelslog.WithLoggerProvider(lp)), nil
+}
+
+// Application Observability counts a host by host.id, else grafana.host.id;
+// with neither it warns that the service is missing required attributes and
+// leaves it out of billing.
+func identity(ctx context.Context, serviceName string, s Settings) []attribute.KeyValue {
+	attrs := []attribute.KeyValue{
+		semconv.ServiceName(serviceName),
+		attribute.String("deployment.environment", s.Environment),
+	}
+	if host, err := os.Hostname(); err == nil {
+		attrs = append(attrs, semconv.ServiceInstanceID(host), attribute.String("grafana.host.id", host))
+	}
+	if s.AzureVM {
+		attrs = append(attrs, azureVM(ctx)...)
+	}
+	return attrs
+}
+
+// The attributes are taken without the detector's schema URL: it and the
+// SDK's move with their own releases, and once they differ resource.Merge
+// fails.
+func azureVM(ctx context.Context) []attribute.KeyValue {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	res, err := azurevm.New().Detect(ctx)
+	if err != nil || res == nil {
+		return nil
+	}
+	return res.Attributes()
 }

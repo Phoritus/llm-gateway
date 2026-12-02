@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -115,4 +116,31 @@ func TestLoggingNeverWaitsForAHungCollector(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	_ = shutdown(ctx)
+}
+
+func TestEveryInstanceNamesItsHost(t *testing.T) {
+	host, err := os.Hostname()
+	if err != nil {
+		t.Skip("no hostname here")
+	}
+	start := time.Now()
+	attrs := identity(context.Background(), "llm-gateway", Settings{Environment: "test", AzureVM: true})
+	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+		t.Errorf("identity took %v off Azure; startup waits on it", elapsed)
+	}
+
+	got := map[string]string{}
+	for _, kv := range attrs {
+		got[string(kv.Key)] = kv.Value.Emit()
+	}
+	for key, want := range map[string]string{
+		"service.name":           "llm-gateway",
+		"deployment.environment": "test",
+		"service.instance.id":    host,
+		"grafana.host.id":        host,
+	} {
+		if got[key] != want {
+			t.Errorf("%s = %q, want %q", key, got[key], want)
+		}
+	}
 }

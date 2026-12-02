@@ -170,6 +170,7 @@ func run(logger *slog.Logger) error {
 	shutdownTelemetry, otlpLogs, err := telemetry.Setup(ctx, telemetry.Settings{
 		Endpoint:    cfg.OTLPEndpoint,
 		Environment: string(cfg.Env),
+		AzureVM:     cfg.IsProduction(),
 	})
 	if err != nil {
 		return err

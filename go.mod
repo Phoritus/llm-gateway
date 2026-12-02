@@ -20,6 +20,8 @@ require (
 	golang.org/x/crypto v0.58.0
 )
 
+require go.opentelemetry.io/contrib/detectors/azure/azurevm v0.19.0
+
 require (
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
